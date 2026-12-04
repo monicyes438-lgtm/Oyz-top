@@ -1,0 +1,934 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- Configuración
+local PASSWORD = "1234"
+local HUB_TITLE = "oyz hub"
+local PAID_SUBTITLE = "oyz hub paid"
+local NAME_COVER_TEXT = "oyz top"
+local HEAD_OFFSET_Y = 2.05
+local TOGGLE_KEY = Enum.KeyCode.M
+
+-- Tiempos de Carwash
+local LOOP_DELAY = 0.08
+local CARWASH_MAX_HOLD_TIME = 12.0
+local RELEASE_PAUSE = 0.14
+local HALFWAY_RATIO = 0.50
+local NEXT_CAR_WAIT = 0.25
+local CYCLE_COOLDOWN = 0.10
+
+local isUnlocked = false
+
+-- Estados
+local pescaAutoClick = false
+local pescaTirarCana = false
+local carwashAutoClick = false
+
+-- Limpiar instancia previa si se re-ejecuta
+local oldGui = playerGui:FindFirstChild("OyzHubGui")
+if oldGui then
+	oldGui:Destroy()
+end
+
+-- ScreenGui principal
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "OyzHubGui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = playerGui
+
+-- ==========================================
+-- 0. TAPAR SOLO MI NOMBRE DE ROJO ("oyz top")
+-- ==========================================
+local headCoverTag = Instance.new("Frame")
+headCoverTag.Name = "OyzTopHeadCover"
+headCoverTag.AnchorPoint = Vector2.new(0.5, 0.5)
+headCoverTag.Size = UDim2.new(0, 168, 0, 24)
+headCoverTag.Position = UDim2.new(0.5, 0, 0.5, 0)
+headCoverTag.BackgroundColor3 = Color3.fromRGB(190, 22, 34)
+headCoverTag.BorderSizePixel = 0
+headCoverTag.ZIndex = 999
+headCoverTag.Visible = false
+headCoverTag.Parent = screenGui
+
+local headCoverCorner = Instance.new("UICorner")
+headCoverCorner.CornerRadius = UDim.new(0, 5)
+headCoverCorner.Parent = headCoverTag
+
+local headCoverStroke = Instance.new("UIStroke")
+headCoverStroke.Color = Color3.fromRGB(255, 95, 108)
+headCoverStroke.Thickness = 1
+headCoverStroke.Parent = headCoverTag
+
+local headCoverLabel = Instance.new("TextLabel")
+headCoverLabel.Size = UDim2.new(1, -6, 1, 0)
+headCoverLabel.Position = UDim2.new(0, 3, 0, 0)
+headCoverLabel.BackgroundTransparency = 1
+headCoverLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+headCoverLabel.Font = Enum.Font.GothamBold
+headCoverLabel.TextSize = 12
+headCoverLabel.Text = NAME_COVER_TEXT
+headCoverLabel.ZIndex = 1000
+headCoverLabel.Parent = headCoverTag
+
+local function updateMyNameCover()
+	local character = player.Character
+	local head = (character and (character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart"))) :: BasePart?
+	local camera = workspace.CurrentCamera
+	if head and camera then
+		local worldPos = head.Position + Vector3.new(0, HEAD_OFFSET_Y, 0)
+		local screenPos, onScreen = camera:WorldToViewportPoint(worldPos)
+		if onScreen and screenPos.Z > 0 then
+			headCoverTag.Position = UDim2.new(0, screenPos.X, 0, screenPos.Y)
+			headCoverTag.Visible = true
+		else
+			headCoverTag.Visible = false
+		end
+	else
+		headCoverTag.Visible = false
+	end
+end
+
+RunService.RenderStepped:Connect(function()
+	pcall(updateMyNameCover)
+end)
+
+-- Helper para arrastrar SOLO la barra
+local function makeBarDraggable(frame: GuiObject)
+	local dragging = false
+	local dragInput = nil
+	local dragStart = Vector3.zero
+	local startPos = UDim2.new()
+
+	frame.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = frame.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	frame.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input == dragInput then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+-- ==========================================
+-- 1. BARRA SUPERIOR MÓVIL (UN POCO MÁS ABAJO)
+-- ==========================================
+local topBar = Instance.new("Frame")
+topBar.Name = "MovableTopBar"
+topBar.AnchorPoint = Vector2.new(0.5, 0)
+topBar.Size = UDim2.new(0, 168, 0, 28)
+topBar.Position = UDim2.new(0.5, 0, 0, 24)
+topBar.BackgroundColor3 = Color3.fromRGB(14, 14, 16)
+topBar.BorderSizePixel = 0
+topBar.Visible = false
+topBar.Parent = screenGui
+makeBarDraggable(topBar)
+
+local barCorner = Instance.new("UICorner")
+barCorner.CornerRadius = UDim.new(0, 7)
+barCorner.Parent = topBar
+
+local barStroke = Instance.new("UIStroke")
+barStroke.Color = Color3.fromRGB(185, 35, 48)
+barStroke.Thickness = 1
+barStroke.Parent = topBar
+
+local barToggleBtn = Instance.new("TextButton")
+barToggleBtn.Name = "BarToggleButton"
+barToggleBtn.Size = UDim2.new(1, -26, 1, 0)
+barToggleBtn.Position = UDim2.new(0, 8, 0, 0)
+barToggleBtn.BackgroundTransparency = 1
+barToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+barToggleBtn.Font = Enum.Font.GothamBold
+barToggleBtn.TextSize = 12
+barToggleBtn.TextXAlignment = Enum.TextXAlignment.Left
+barToggleBtn.Text = HUB_TITLE
+barToggleBtn.Parent = topBar
+
+local barHideBtn = Instance.new("TextButton")
+barHideBtn.Name = "BarCloseButton"
+barHideBtn.Size = UDim2.new(0, 20, 0, 20)
+barHideBtn.Position = UDim2.new(1, -22, 0.5, -10)
+barHideBtn.BackgroundTransparency = 1
+barHideBtn.TextColor3 = Color3.fromRGB(235, 65, 78)
+barHideBtn.Font = Enum.Font.GothamBold
+barHideBtn.TextSize = 12
+barHideBtn.Text = "X"
+barHideBtn.Parent = topBar
+
+-- ==========================================
+-- 2. VENTANA DE CONTRASEÑA (NEGRO + ROJO)
+-- ==========================================
+local lockWindow = Instance.new("Frame")
+lockWindow.Name = "LockWindow"
+lockWindow.AnchorPoint = Vector2.new(0.5, 0.5)
+lockWindow.Size = UDim2.new(0, 280, 0, 152)
+lockWindow.Position = UDim2.new(0.5, 0, 0.5, 0)
+lockWindow.BackgroundColor3 = Color3.fromRGB(13, 13, 15)
+lockWindow.BorderSizePixel = 0
+lockWindow.Parent = screenGui
+
+local lockCorner = Instance.new("UICorner")
+lockCorner.CornerRadius = UDim.new(0, 9)
+lockCorner.Parent = lockWindow
+
+local lockStroke = Instance.new("UIStroke")
+lockStroke.Color = Color3.fromRGB(175, 32, 45)
+lockStroke.Thickness = 1
+lockStroke.Parent = lockWindow
+
+local lockTitle = Instance.new("TextLabel")
+lockTitle.Size = UDim2.new(1, -24, 0, 18)
+lockTitle.Position = UDim2.new(0, 12, 0, 10)
+lockTitle.BackgroundTransparency = 1
+lockTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+lockTitle.Font = Enum.Font.GothamBold
+lockTitle.TextSize = 14
+lockTitle.TextXAlignment = Enum.TextXAlignment.Left
+lockTitle.Text = HUB_TITLE
+lockTitle.Parent = lockWindow
+
+local lockSub = Instance.new("TextLabel")
+lockSub.Size = UDim2.new(1, -24, 0, 13)
+lockSub.Position = UDim2.new(0, 12, 0, 28)
+lockSub.BackgroundTransparency = 1
+lockSub.TextColor3 = Color3.fromRGB(225, 70, 82)
+lockSub.Font = Enum.Font.GothamMedium
+lockSub.TextSize = 10
+lockSub.TextXAlignment = Enum.TextXAlignment.Left
+lockSub.Text = PAID_SUBTITLE
+lockSub.Parent = lockWindow
+
+local passInput = Instance.new("TextBox")
+passInput.Name = "PasswordInput"
+passInput.Size = UDim2.new(1, -24, 0, 32)
+passInput.Position = UDim2.new(0, 12, 0, 48)
+passInput.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+passInput.TextColor3 = Color3.fromRGB(255, 255, 255)
+passInput.PlaceholderText = "Contraseña..."
+passInput.PlaceholderColor3 = Color3.fromRGB(130, 130, 138)
+passInput.Font = Enum.Font.Gotham
+passInput.TextSize = 12
+passInput.Text = ""
+passInput.ClearTextOnFocus = false
+passInput.Parent = lockWindow
+
+local passCorner = Instance.new("UICorner")
+passCorner.CornerRadius = UDim.new(0, 6)
+passCorner.Parent = passInput
+
+local passStroke = Instance.new("UIStroke")
+passStroke.Color = Color3.fromRGB(65, 22, 27)
+passStroke.Thickness = 1
+passStroke.Parent = passInput
+
+local passStatus = Instance.new("TextLabel")
+passStatus.Size = UDim2.new(1, -24, 0, 14)
+passStatus.Position = UDim2.new(0, 12, 0, 83)
+passStatus.BackgroundTransparency = 1
+passStatus.TextColor3 = Color3.fromRGB(255, 75, 90)
+passStatus.Font = Enum.Font.GothamMedium
+passStatus.TextSize = 10
+passStatus.TextXAlignment = Enum.TextXAlignment.Left
+passStatus.Text = ""
+passStatus.Parent = lockWindow
+
+local unlockBtn = Instance.new("TextButton")
+unlockBtn.Name = "UnlockButton"
+unlockBtn.Size = UDim2.new(1, -24, 0, 32)
+unlockBtn.Position = UDim2.new(0, 12, 0, 104)
+unlockBtn.BackgroundColor3 = Color3.fromRGB(185, 30, 44)
+unlockBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+unlockBtn.Font = Enum.Font.GothamBold
+unlockBtn.TextSize = 12
+unlockBtn.Text = "Entrar"
+unlockBtn.Parent = lockWindow
+
+local unlockCorner = Instance.new("UICorner")
+unlockCorner.CornerRadius = UDim.new(0, 6)
+unlockCorner.Parent = unlockBtn
+
+-- ==========================================
+-- 3. MENÚ PRINCIPAL (COMPACTO, NEGRO Y ROJO)
+-- ==========================================
+local mainWindow = Instance.new("Frame")
+mainWindow.Name = "FixedCenterMenu"
+mainWindow.AnchorPoint = Vector2.new(0.5, 0.5)
+mainWindow.Size = UDim2.new(0, 450, 0, 265)
+mainWindow.Position = UDim2.new(0.5, 0, 0.5, 0)
+mainWindow.BackgroundColor3 = Color3.fromRGB(12, 12, 14)
+mainWindow.BorderSizePixel = 0
+mainWindow.Visible = false
+mainWindow.Parent = screenGui
+
+local winCorner = Instance.new("UICorner")
+winCorner.CornerRadius = UDim.new(0, 9)
+winCorner.Parent = mainWindow
+
+local winStroke = Instance.new("UIStroke")
+winStroke.Color = Color3.fromRGB(175, 30, 44)
+winStroke.Thickness = 1
+winStroke.Parent = mainWindow
+
+local topHeader = Instance.new("Frame")
+topHeader.Name = "TopHeader"
+topHeader.Size = UDim2.new(1, 0, 0, 38)
+topHeader.Position = UDim2.new(0, 0, 0, 0)
+topHeader.BackgroundColor3 = Color3.fromRGB(18, 18, 21)
+topHeader.BorderSizePixel = 0
+topHeader.Parent = mainWindow
+
+local headerCorner = Instance.new("UICorner")
+headerCorner.CornerRadius = UDim.new(0, 9)
+headerCorner.Parent = topHeader
+
+local headerLine = Instance.new("Frame")
+headerLine.Size = UDim2.new(1, 0, 0, 1)
+headerLine.Position = UDim2.new(0, 0, 1, -1)
+headerLine.BackgroundColor3 = Color3.fromRGB(95, 20, 28)
+headerLine.BorderSizePixel = 0
+headerLine.Parent = topHeader
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -50, 0, 16)
+titleLabel.Position = UDim2.new(0, 12, 0, 4)
+titleLabel.BackgroundTransparency = 1
+titleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 13
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Text = HUB_TITLE
+titleLabel.Parent = topHeader
+
+local smallPaidLabel = Instance.new("TextLabel")
+smallPaidLabel.Size = UDim2.new(1, -50, 0, 12)
+smallPaidLabel.Position = UDim2.new(0, 12, 0, 20)
+smallPaidLabel.BackgroundTransparency = 1
+smallPaidLabel.TextColor3 = Color3.fromRGB(220, 65, 78)
+smallPaidLabel.Font = Enum.Font.GothamMedium
+smallPaidLabel.TextSize = 9
+smallPaidLabel.TextXAlignment = Enum.TextXAlignment.Left
+smallPaidLabel.Text = PAID_SUBTITLE
+smallPaidLabel.Parent = topHeader
+
+local closeMenuBtn = Instance.new("TextButton")
+closeMenuBtn.Name = "CloseMenuButton"
+closeMenuBtn.Size = UDim2.new(0, 22, 0, 22)
+closeMenuBtn.Position = UDim2.new(1, -30, 0.5, -11)
+closeMenuBtn.BackgroundTransparency = 1
+closeMenuBtn.TextColor3 = Color3.fromRGB(235, 70, 84)
+closeMenuBtn.Font = Enum.Font.GothamBold
+closeMenuBtn.TextSize = 12
+closeMenuBtn.Text = "X"
+closeMenuBtn.Parent = topHeader
+
+local bodyContainer = Instance.new("Frame")
+bodyContainer.Name = "BodyContainer"
+bodyContainer.Size = UDim2.new(1, 0, 1, -38)
+bodyContainer.Position = UDim2.new(0, 0, 0, 38)
+bodyContainer.BackgroundTransparency = 1
+bodyContainer.Parent = mainWindow
+
+local sidebar = Instance.new("Frame")
+sidebar.Name = "Sidebar"
+sidebar.Size = UDim2.new(0, 124, 1, 0)
+sidebar.Position = UDim2.new(0, 0, 0, 0)
+sidebar.BackgroundColor3 = Color3.fromRGB(16, 16, 19)
+sidebar.BorderSizePixel = 0
+sidebar.Parent = bodyContainer
+
+local sideDivider = Instance.new("Frame")
+sideDivider.Size = UDim2.new(0, 1, 1, 0)
+sideDivider.Position = UDim2.new(1, 0, 0, 0)
+sideDivider.BackgroundColor3 = Color3.fromRGB(85, 20, 26)
+sideDivider.BorderSizePixel = 0
+sideDivider.Parent = sidebar
+
+local contentArea = Instance.new("Frame")
+contentArea.Name = "ContentArea"
+contentArea.Size = UDim2.new(1, -125, 1, 0)
+contentArea.Position = UDim2.new(0, 125, 0, 0)
+contentArea.BackgroundColor3 = Color3.fromRGB(21, 21, 25)
+contentArea.BorderSizePixel = 0
+contentArea.Parent = bodyContainer
+
+local contentCorner = Instance.new("UICorner")
+contentCorner.CornerRadius = UDim.new(0, 7)
+contentCorner.Parent = contentArea
+
+-- Apartados: Pesca y Carwash
+local tabs = {}
+local pages = {}
+
+local function createTab(tabName: string, iconChar: string, yOffset: number)
+	local tabBtn = Instance.new("TextButton")
+	tabBtn.Name = tabName .. "Tab"
+	tabBtn.Size = UDim2.new(1, -14, 0, 32)
+	tabBtn.Position = UDim2.new(0, 7, 0, yOffset)
+	tabBtn.BackgroundColor3 = Color3.fromRGB(165, 25, 38)
+	tabBtn.BackgroundTransparency = 1
+	tabBtn.TextColor3 = Color3.fromRGB(165, 165, 172)
+	tabBtn.Font = Enum.Font.GothamMedium
+	tabBtn.TextSize = 12
+	tabBtn.TextXAlignment = Enum.TextXAlignment.Left
+	tabBtn.Text = "  " .. iconChar .. "  " .. tabName
+	tabBtn.Parent = sidebar
+
+	local tabCorner = Instance.new("UICorner")
+	tabCorner.CornerRadius = UDim.new(0, 6)
+	tabCorner.Parent = tabBtn
+
+	local page = Instance.new("Frame")
+	page.Name = tabName .. "Page"
+	page.Size = UDim2.new(1, -18, 1, -18)
+	page.Position = UDim2.new(0, 9, 0, 9)
+	page.BackgroundTransparency = 1
+	page.Visible = false
+	page.Parent = contentArea
+
+	tabs[tabName] = tabBtn
+	pages[tabName] = page
+	return page
+end
+
+local function selectTab(tabName: string)
+	for name, btn in pairs(tabs) do
+		local active = (name == tabName)
+		btn.BackgroundTransparency = active and 0.15 or 1
+		btn.TextColor3 = active and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(165, 165, 172)
+	end
+	for name, page in pairs(pages) do
+		page.Visible = (name == tabName)
+	end
+end
+
+local pescaPage = createTab("Pesca", "◈", 10)
+local carwashPage = createTab("Carwash", "◈", 48)
+
+for name, btn in pairs(tabs) do
+	btn.MouseButton1Click:Connect(function()
+		selectTab(name)
+	end)
+end
+
+local function createSwitchRow(parent: Instance, titleText: string, yPos: number, onToggle)
+	local card = Instance.new("Frame")
+	card.Size = UDim2.new(1, 0, 0, 42)
+	card.Position = UDim2.new(0, 0, 0, yPos)
+	card.BackgroundColor3 = Color3.fromRGB(29, 29, 34)
+	card.BorderSizePixel = 0
+	card.Parent = parent
+
+	local cardCorner = Instance.new("UICorner")
+	cardCorner.CornerRadius = UDim.new(0, 7)
+	cardCorner.Parent = card
+
+	local cardStroke = Instance.new("UIStroke")
+	cardStroke.Color = Color3.fromRGB(95, 22, 30)
+	cardStroke.Thickness = 1
+	cardStroke.Parent = card
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(1, -66, 1, 0)
+	label.Position = UDim2.new(0, 12, 0, 0)
+	label.BackgroundTransparency = 1
+	label.TextColor3 = Color3.fromRGB(245, 245, 250)
+	label.Font = Enum.Font.GothamMedium
+	label.TextSize = 12
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.Text = titleText
+	label.Parent = card
+
+	local track = Instance.new("TextButton")
+	track.Size = UDim2.new(0, 40, 0, 22)
+	track.Position = UDim2.new(1, -52, 0.5, -11)
+	track.BackgroundColor3 = Color3.fromRGB(52, 52, 58)
+	track.Text = ""
+	track.Parent = card
+
+	local trackCorner = Instance.new("UICorner")
+	trackCorner.CornerRadius = UDim.new(1, 0)
+	trackCorner.Parent = track
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.new(0, 16, 0, 16)
+	knob.Position = UDim2.new(0, 3, 0.5, -8)
+	knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	knob.BorderSizePixel = 0
+	knob.Parent = track
+
+	local knobCorner = Instance.new("UICorner")
+	knobCorner.CornerRadius = UDim.new(1, 0)
+	knobCorner.Parent = knob
+
+	local state = false
+	track.MouseButton1Click:Connect(function()
+		state = not state
+		if state then
+			track.BackgroundColor3 = Color3.fromRGB(205, 32, 48)
+			knob.Position = UDim2.new(1, -19, 0.5, -8)
+		else
+			track.BackgroundColor3 = Color3.fromRGB(52, 52, 58)
+			knob.Position = UDim2.new(0, 3, 0.5, -8)
+		end
+		onToggle(state)
+	end)
+end
+
+-- Pesca: "Auto click" y "Tirar caña"
+createSwitchRow(pescaPage, "Auto click", 0, function(enabled)
+	pescaAutoClick = enabled
+end)
+createSwitchRow(pescaPage, "Tirar caña", 48, function(enabled)
+	pescaTirarCana = enabled
+end)
+
+-- Carwash: "Auto click"
+createSwitchRow(carwashPage, "Auto click", 0, function(enabled)
+	carwashAutoClick = enabled
+end)
+
+selectTab("Pesca")
+
+-- ==========================================
+-- 4. CONTROLES DE BARRA MÓVIL Y MENÚ FIJO AL CENTRO
+-- ==========================================
+local function setMenuVisible(open: boolean)
+	if not isUnlocked then
+		return
+	end
+	mainWindow.AnchorPoint = Vector2.new(0.5, 0.5)
+	mainWindow.Position = UDim2.new(0.5, 0, 0.5, 0)
+	mainWindow.Visible = open
+end
+
+local function checkPassword()
+	if passInput.Text == PASSWORD then
+		isUnlocked = true
+		passStatus.Text = ""
+		lockWindow.Visible = false
+		topBar.Visible = true
+		setMenuVisible(true)
+	else
+		passStatus.Text = "Contraseña incorrecta"
+		passInput.Text = ""
+	end
+end
+
+unlockBtn.MouseButton1Click:Connect(checkPassword)
+passInput.FocusLost:Connect(function(enterPressed)
+	if enterPressed then
+		checkPassword()
+	end
+end)
+
+barToggleBtn.MouseButton1Click:Connect(function()
+	setMenuVisible(not mainWindow.Visible)
+end)
+
+barHideBtn.MouseButton1Click:Connect(function()
+	setMenuVisible(false)
+end)
+
+closeMenuBtn.MouseButton1Click:Connect(function()
+	setMenuVisible(false)
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed or not isUnlocked then
+		return
+	end
+	if input.KeyCode == TOGGLE_KEY then
+		setMenuVisible(not mainWindow.Visible)
+	end
+end)
+
+-- ==========================================
+-- 5. DETECCIÓN DEL MINIJUEGO DE PESCA (RAYITA BLANCA EN LO VERDE)
+-- ==========================================
+local function sendScreenClickAt(x: number, y: number)
+	pcall(function()
+		VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+		VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+	end)
+end
+
+local function sendScreenClick()
+	local camera = workspace.CurrentCamera
+	local x = camera and (camera.ViewportSize.X * 0.5) or 300
+	local y = camera and (camera.ViewportSize.Y * 0.25) or 150
+	sendScreenClickAt(x, y)
+end
+
+local function findFishingMinigameBar(): (GuiObject?, GuiObject?, GuiObject?)
+	local promptLabel: TextLabel? = nil
+
+	for _, obj in ipairs(playerGui:GetDescendants()) do
+		if obj:IsA("TextLabel") and obj.Visible then
+			local txt = string.lower(obj.Text)
+			if string.find(txt, "needle", 1, true) or string.find(txt, "green target", 1, true) then
+				promptLabel = obj
+				break
+			end
+		end
+	end
+
+	local searchRoot: Instance = promptLabel and promptLabel.Parent and promptLabel.Parent.Parent or playerGui
+
+	local bestBar: GuiObject? = nil
+	local greenZone: GuiObject? = nil
+	local whiteNeedle: GuiObject? = nil
+
+	for _, obj in ipairs(searchRoot:GetDescendants()) do
+		if obj:IsA("GuiObject") and obj.Visible and obj ~= screenGui and not obj:IsDescendantOf(screenGui) then
+			local bg = obj.BackgroundColor3
+			local size = obj.AbsoluteSize
+
+			if size.X >= 140 and size.Y >= 12 and size.Y <= 45 then
+				bestBar = obj
+			end
+
+			if size.X >= 12 and size.Y >= 10 and size.Y <= 45 then
+				if bg.G > 0.55 and bg.G > (bg.R + 0.2) and bg.G > (bg.B + 0.2) then
+					greenZone = obj
+				end
+			end
+
+			if size.X >= 1 and size.X <= 12 and size.Y >= 12 and size.Y <= 50 then
+				if bg.R > 0.85 and bg.G > 0.85 and bg.B > 0.85 then
+					whiteNeedle = obj
+				end
+			end
+		end
+	end
+
+	if bestBar and (not greenZone or not whiteNeedle) then
+		for _, child in ipairs(bestBar:GetDescendants()) do
+			if child:IsA("GuiObject") and child.Visible then
+				local bg = child.BackgroundColor3
+				local size = child.AbsoluteSize
+				if not greenZone and size.X >= 10 and bg.G > 0.55 and bg.G > (bg.R + 0.2) then
+					greenZone = child
+				end
+				if not whiteNeedle and size.X >= 1 and size.X <= 12 and bg.R > 0.85 and bg.G > 0.85 and bg.B > 0.85 then
+					whiteNeedle = child
+				end
+			end
+		end
+	end
+
+	return bestBar, greenZone, whiteNeedle
+end
+
+local lastFishClickTime = 0
+local lastGreenX = -1
+
+RunService.RenderStepped:Connect(function()
+	if not pescaAutoClick then
+		return
+	end
+
+	local bar, greenZone, whiteNeedle = findFishingMinigameBar()
+	if not (bar and greenZone and whiteNeedle) then
+		return
+	end
+
+	local greenLeft = greenZone.AbsolutePosition.X
+	local greenRight = greenLeft + greenZone.AbsoluteSize.X
+	local needleCenter = whiteNeedle.AbsolutePosition.X + (whiteNeedle.AbsoluteSize.X * 0.5)
+
+	if math.abs(greenLeft - lastGreenX) > 3 then
+		lastGreenX = greenLeft
+		lastFishClickTime = 0
+	end
+
+	local margin = math.min(2, greenZone.AbsoluteSize.X * 0.15)
+	local isInsideGreen = needleCenter >= (greenLeft + margin) and needleCenter <= (greenRight - margin)
+
+	if isInsideGreen and (tick() - lastFishClickTime) >= 0.22 then
+		lastFishClickTime = tick()
+		sendScreenClick()
+	end
+end)
+
+-- ==========================================
+-- 6. TIRAR CAÑA AUTOMÁTICO
+-- ==========================================
+task.spawn(function()
+	while task.wait(0.8) do
+		if pescaTirarCana then
+			local bar = findFishingMinigameBar()
+			if not bar then
+				local character = player.Character
+				local tool = character and character:FindFirstChildOfClass("Tool")
+				if tool then
+					pcall(function()
+						tool:Activate()
+					end)
+				end
+			end
+		end
+	end
+end)
+
+-- ==========================================
+-- 7. CARWASH: CONTINUO ENTRE CARROS SIN BLOQUEOS
+-- ==========================================
+local function findSprayGuiButton(): GuiButton?
+	local camera = workspace.CurrentCamera
+	local vw = camera and camera.ViewportSize.X or 854
+	local vh = camera and camera.ViewportSize.Y or 480
+
+	for _, obj in ipairs(playerGui:GetDescendants()) do
+		if obj ~= screenGui and not obj:IsDescendantOf(screenGui) and obj:IsA("GuiObject") and obj.Visible then
+			local nameLower = string.lower(obj.Name)
+			if string.find(nameLower, "jump", 1, true) then
+				continue
+			end
+
+			local matchesSpray = string.find(nameLower, "spray", 1, true)
+				or string.find(nameLower, "fire", 1, true)
+				or string.find(nameLower, "shoot", 1, true)
+
+			if not matchesSpray and (obj:IsA("TextLabel") or obj:IsA("TextButton")) then
+				local txtLower = string.lower(obj.Text)
+				if string.find(txtLower, "spray", 1, true)
+					or string.find(txtLower, "fire", 1, true)
+					or string.find(obj.Text, "スプレー", 1, true)
+				then
+					matchesSpray = true
+				end
+			end
+
+			if matchesSpray then
+				local candidate: Instance? = obj
+				if candidate and not candidate:IsA("GuiButton") then
+					candidate = candidate.Parent
+				end
+				if candidate and not candidate:IsA("GuiButton") and candidate.Parent then
+					candidate = candidate.Parent
+				end
+
+				if candidate and candidate:IsA("GuiButton") and candidate.Visible then
+					local pos = candidate.AbsolutePosition
+					local sz = candidate.AbsoluteSize
+					local cx = pos.X + (sz.X * 0.5)
+					local cy = pos.Y + (sz.Y * 0.5)
+					if sz.X > 10 and sz.Y > 10 and cx > (vw * 0.80) and cy > (vh * 0.65) then
+						return candidate
+					end
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function getWashTelemetry(): (boolean, boolean, string?, number?, number?)
+	local washingVisible = false
+	local releasePromptVisible = false
+	local topPriceBannerText: string? = nil
+	local remainingSeconds: number? = nil
+	local barFillRatio: number? = nil
+
+	local camera = workspace.CurrentCamera
+	local topLimitY = camera and (camera.ViewportSize.Y * 0.35) or 200
+
+	for _, obj in ipairs(playerGui:GetDescendants()) do
+		if obj ~= screenGui and not obj:IsDescendantOf(screenGui) then
+			if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and obj.Visible then
+				local rawTxt = obj.Text
+				local lowerTxt = string.lower(rawTxt)
+
+				if obj.AbsolutePosition.Y <= topLimitY and string.find(rawTxt, "$", 1, true) then
+					topPriceBannerText = rawTxt
+				end
+
+				if string.find(rawTxt, "اترك", 1, true)
+					or string.find(rawTxt, "الرش", 1, true)
+					or string.find(rawTxt, "الغسيل", 1, true)
+					or string.find(lowerTxt, "release", 1, true)
+					or string.find(lowerTxt, "press again", 1, true)
+				then
+					releasePromptVisible = true
+				end
+
+				if string.find(lowerTxt, "washing", 1, true) then
+					washingVisible = true
+					local numMatch = string.match(lowerTxt, "(%d+%.?%d*)%s*s")
+					if numMatch then
+						remainingSeconds = tonumber(numMatch)
+					end
+
+					if obj.Parent then
+						for _, sibling in ipairs(obj.Parent:GetDescendants()) do
+							if sibling:IsA("GuiObject") and sibling.Visible and sibling ~= obj then
+								local sz = sibling.AbsoluteSize
+								if sz.X >= 80 and sz.Y >= 8 and sz.Y <= 45 then
+									local bg = sibling.BackgroundColor3
+									if bg.R > 0.8 and bg.G > 0.8 and bg.B > 0.8 then
+										local parentSz = sibling.Parent and sibling.Parent:IsA("GuiObject") and sibling.Parent.AbsoluteSize
+										if parentSz and parentSz.X > 0 then
+											barFillRatio = math.clamp(sz.X / parentSz.X, 0, 1)
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return washingVisible, releasePromptVisible, topPriceBannerText, remainingSeconds, barFillRatio
+end
+
+local sprayHoldActive = false
+local isRunningCarCycle = false
+local forceRestartNextCar = false
+
+local function setSprayHold(active: boolean)
+	sprayHoldActive = active
+
+	local btn = findSprayGuiButton()
+	if btn then
+		pcall(function()
+			if active then
+				btn:Activate()
+			end
+		end)
+	end
+
+	local character = player.Character
+	local tool = character and character:FindFirstChildOfClass("Tool")
+	if tool then
+		pcall(function()
+			if active then
+				tool:Activate()
+			else
+				tool:Deactivate()
+			end
+		end)
+	end
+end
+
+local function quickPulseHold()
+	setSprayHold(false)
+	task.wait(RELEASE_PAUSE)
+	setSprayHold(true)
+end
+
+local function runSingleCarCycle(totalDuration: number?)
+	if isRunningCarCycle then
+		return
+	end
+	isRunningCarCycle = true
+	forceRestartNextCar = false
+
+	task.spawn(function()
+		local ok, err = pcall(function()
+			local duration = (totalDuration and totalDuration > 1) and totalDuration or CARWASH_MAX_HOLD_TIME
+			local halfDuration = math.max(0.45, duration * HALFWAY_RATIO)
+			local secondHalfDuration = math.max(0.45, duration - halfDuration)
+
+			-- Primera mitad
+			quickPulseHold()
+			local t0 = tick()
+			while carwashAutoClick and not forceRestartNextCar and (tick() - t0) < halfDuration do
+				if not sprayHoldActive then
+					setSprayHold(true)
+				end
+				task.wait(LOOP_DELAY)
+			end
+
+			-- Re-pulso en la mitad
+			if carwashAutoClick and not forceRestartNextCar then
+				quickPulseHold()
+			end
+
+			-- Segunda mitad
+			local t1 = tick()
+			while carwashAutoClick and not forceRestartNextCar and (tick() - t1) < secondHalfDuration do
+				if not sprayHoldActive then
+					setSprayHold(true)
+				end
+				task.wait(LOOP_DELAY)
+			end
+
+			task.wait(CYCLE_COOLDOWN)
+		end)
+
+		if not ok then
+			warn("Carwash cycle error:", err)
+		end
+		isRunningCarCycle = false
+		forceRestartNextCar = false
+	end)
+end
+
+task.spawn(function()
+	local lastPriceBanner: string? = nil
+
+	while true do
+		if carwashAutoClick then
+			local washingNow, _, priceBannerNow, secLeft, _ = getWashTelemetry()
+			local newCarBanner = (priceBannerNow ~= nil) and (priceBannerNow ~= lastPriceBanner)
+
+			if priceBannerNow then
+				lastPriceBanner = priceBannerNow
+			end
+
+			if newCarBanner then
+				-- Si llega un carro nuevo, corta el ciclo previo y arranca tras pequeña espera
+				forceRestartNextCar = true
+				task.wait(NEXT_CAR_WAIT)
+				runSingleCarCycle(secLeft)
+			elseif not isRunningCarCycle then
+				if washingNow or priceBannerNow ~= nil then
+					task.wait(NEXT_CAR_WAIT)
+					runSingleCarCycle(secLeft)
+				end
+			end
+		else
+			forceRestartNextCar = true
+			isRunningCarCycle = false
+			if sprayHoldActive then
+				setSprayHold(false)
+			end
+			lastPriceBanner = nil
+		end
+
+		task.wait(LOOP_DELAY)
+	end
+end)
